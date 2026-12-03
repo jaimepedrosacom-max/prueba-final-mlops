@@ -133,6 +133,9 @@ Misma pregunta a los dos modelos, en la misma máquina
 El modelo base confunde LoRA con LoRaWAN y atribuye KServe a Alibaba. El
 ajustado responde corto, en español y correcto dentro de su dominio.
 
+La salida completa de esa comparación, con los tiempos y los tokens de cada
+respuesta, está en [docs/comparativa_base_vs_ft.md](docs/comparativa_base_vs_ft.md).
+
 ### Petición al endpoint desplegado
 
 Con `kubectl -n kserve-test port-forward` contra el pod. En esta versión de
