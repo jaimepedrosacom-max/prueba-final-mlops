@@ -107,11 +107,11 @@ modelo-ft   http://modelo-ft-kserve-test.example.com   True                    4
 ```
 $ kubectl -n kserve-test get pod
 NAME                                   READY   STATUS    RESTARTS   AGE
-modelo-ft-predictor-6c48d757f5-x2twv   1/1     Running   0          75s
+modelo-ft-predictor-6c48d757f5-x2twv   1/1     Running   0          134m
 
 $ kubectl -n kserve-test top pod
 NAME                                   CPU(cores)   MEMORY(bytes)
-modelo-ft-predictor-6c48d757f5-x2twv   5m           707Mi
+modelo-ft-predictor-6c48d757f5-x2twv   3m           1200Mi
 ```
 
 El despliegue lo hizo el workflow de GitHub Actions. El primer pod arrancó con
@@ -188,13 +188,15 @@ Medido con `kubectl top pod` muestreando cada 10 s mientras corría
 
 | | CPU | RAM |
 |---|---|---|
-| En reposo | 4–5 m (0,005 núcleos) | 691–707 Mi |
+| En reposo, antes de la primera inferencia | 3–5 m (0,005 núcleos) | 691–707 Mi |
 | Durante la inferencia | 2881 m (2,9 núcleos) | 1200 Mi |
+| En reposo, después de inferir | 3 m | 1200 Mi |
 
 La CPU se multiplica por 600: la generación es cómputo puro y se come casi
-3 núcleos de los 4 del límite. La RAM sube poco, de 0,7 a 1,2 GB, porque los
-pesos se mapean en memoria desde el `safetensors` y la caché KV de 1024 tokens
-ocupa unos 25 MB.
+3 núcleos de los 4 del límite. La RAM sube de 0,7 a 1,2 GB y ya no baja,
+porque el proceso no devuelve al sistema lo que reservó; los pesos se mapean
+en memoria desde el `safetensors` y la caché KV de 1024 tokens ocupa unos
+25 MB.
 
 ## 6. Análisis técnico
 
@@ -209,9 +211,9 @@ ocupa unos 25 MB.
   aprovechan: en inferencia consume 2,9.
 - **Sondas**: el `startupProbe` pasó de 45 a 90 intentos × 20 s (15 → 30 min)
   tras dos reinicios prematuros mientras descargaba los pesos de HF Hub.
-- **Latencia y tokens/s**: 10,7 tok/s, latencia media 3,75 s y máxima 4,45 s
-  para respuestas de ~40 tokens. Vale para validar el despliegue, no para uso
-  interactivo; el cuello es el ancho de banda de memoria, no los núcleos.
+- **Latencia y tokens/s**: 10,0 tok/s, latencia media 4,39 s y máxima 7,06 s
+  para respuestas de 29-74 tokens. Vale para validar el despliegue, no para
+  uso interactivo; el cuello es el ancho de banda de memoria, no los núcleos.
 
 ## 7. Troubleshooting
 
