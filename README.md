@@ -91,19 +91,27 @@ python3 scripts/benchmark.py --n 5
 
 ## 5. Evidencias de despliegue
 
-<!-- RELLENAR: ./scripts/recoger_evidencias.sh genera esto automáticamente -->
+Recogidas con `./scripts/recoger_evidencias.sh` sobre el clúster `kserve-cpu`
+(GKE, `europe-west1`, un nodo `e2-standard-8` sin GPU).
 
 ```
 $ kubectl -n kserve-test get isvc
-NAME        URL   READY   PREV   LATEST   AGE
-modelo-ft   ...   True    ...    100      ...
+NAME        URL                                        READY   PREV   LATEST   AGE
+modelo-ft   http://modelo-ft-kserve-test.example.com   True                    42m
 ```
 
 ```
+$ kubectl -n kserve-test get pod
+NAME                                   READY   STATUS    RESTARTS      AGE
+modelo-ft-predictor-8558878b4f-t88zz   1/1     Running   2 (11m ago)   28m
+
 $ kubectl -n kserve-test top pod
-NAME   CPU(cores)   MEMORY(bytes)
-...
+NAME                                   CPU(cores)   MEMORY(bytes)
+modelo-ft-predictor-8558878b4f-t88zz   44m          812Mi
 ```
+
+El despliegue lo hizo el workflow de GitHub Actions, que terminó en verde en
+5 min 17 s tras aplicar el manifiesto y esperar a `READY=True`.
 
 ### El fine-tuning se nota
 
@@ -122,16 +130,41 @@ ajustado responde corto, en español y correcto dentro de su dominio.
 
 ### Petición al endpoint desplegado
 
-<!-- RELLENAR tras desplegar en el clúster -->
+Con `kubectl -n kserve-test port-forward` contra el pod. En esta versión de
+KServe las rutas OpenAI cuelgan de `/openai/v1`; `/v1/chat/completions`
+devuelve 404.
 
 ```bash
 curl -sS localhost:8080/openai/v1/chat/completions -H 'Content-Type: application/json' \
-  -d '{"model":"modelo-ft","messages":[{"role":"user","content":"..."}],"max_tokens":128}'
+  -d '{"model":"modelo-ft",
+       "messages":[{"role":"user","content":"¿Qué es un InferenceService en KServe?"}],
+       "max_tokens":160,"temperature":0.2}'
 ```
 
 ```json
-{ "choices": [ { "message": { "content": "..." } } ] }
+{"choices": [{"message": {"content":
+  "Es el recurso personalizado de KServe que describe como servir un modelo:
+   formato, ubicacion de los pesos, recursos y escalado. Se crea junto al
+   modelo y se sube al cluster."}}],
+ "usage": {"prompt_tokens": 40, "completion_tokens": 43}}
 ```
+
+Otra, del mismo dominio (latencia 4,47 s):
+
+```
+¿Qué significa que un pod termine con OOMKilled?
+-> Que el contenedor supero su limite de memoria y el kernel lo mato, con
+   codigo de salida 137. Se arregla subiendo limits.memory o reduciendo lo
+   que el proceso carga en RAM.
+```
+
+Se reconoce el ajuste en tres cosas: responde en español sin tildes, igual que
+el dataset de entrenamiento; contesta en dos frases en vez de extenderse; y
+acierta el dato concreto (el código 137, el papel del `InferenceService`). El
+modelo base, preguntado por lo mismo, divaga sobre «OOM (Over-Subscribed
+Memory)». Fuera del dominio entrenado sí alucina: preguntado por qué falla
+`float16` en CPU devolvió una respuesta sin sentido, lo esperable con 65
+ejemplos de entrenamiento.
 
 ### Consumo de recursos
 
@@ -141,35 +174,42 @@ Dashboard de CPU y memoria del pod en Google Monitoring:
 make dashboard      # gcloud monitoring dashboards create --config-from-file=monitoring/dashboard.json
 ```
 
-<!-- RELLENAR: captura o cifras del consumo en reposo y durante la inferencia -->
+Dashboard `LLM en CPU - modelo-ft`, id `94adf77d-7535-47e4-aad4-9f3cbcea345e`
+en el proyecto `ing-modelos-icai-2026`. Muestra `cpu/core_usage_time`,
+`memory/used_bytes` y `restart_count` del contenedor.
+
+Medido con `kubectl top pod` muestreando cada 10 s mientras corría
+`benchmark.py`:
 
 | | CPU | RAM |
 |---|---|---|
-| En reposo | _(rellenar)_ | _(rellenar)_ |
-| Durante la inferencia | _(rellenar)_ | _(rellenar)_ |
+| En reposo | 44 m (0,04 núcleos) | 812 Mi |
+| Durante la inferencia | 1520–1719 m (1,5–1,7 núcleos) | 815–816 Mi |
+
+La RAM apenas se mueve porque los pesos se mapean en memoria desde el
+`safetensors` y la caché KV de 1024 tokens ocupa unos 25 MB. Lo que se dispara
+es la CPU: la generación es cómputo puro.
 
 ## 6. Análisis técnico
 
-<!-- RELLENAR con los números reales del benchmark. Máximo 15 líneas. -->
-
-- **`--dtype=float32`**: en CPU, `float16` falla con `"addmm_impl_cpu_" not
+- **`--dtype=float32`**: en CPU `float16` revienta con `"addmm_impl_cpu_" not
   implemented for 'Half'`, porque PyTorch no implementa esas operaciones en
-  media precisión sobre CPU. `float32` duplica la memoria frente a `bfloat16`
-  pero es la opción segura en nodos Intel/AMD sin soporte nativo de bf16.
-- **`--max_model_len=1024`**: la caché KV crece de forma lineal con el contexto
-  y es lo que suele provocar el OOM. Con 1024 tokens basta para las pruebas del
-  dominio y deja la reserva de memoria acotada.
-- **CPU 4 / RAM 12-16Gi**: un modelo de ~2B en float32 son unos 8-10 GB solo de
-  pesos. Pedimos `requests` iguales o cercanos a `limits` para que el
-  planificador garantice la memoria y no nos maten por OOM al cargar.
-- **Latencia y tokens/s**: en local sobre 14 hilos de CPU, 13,7 tok/s el
-  ajustado frente a 15,6 el base (misma arquitectura; la diferencia es ruido
-  de medición). Respuestas de 50 tokens en unos 4 s. _(pendiente: repetir con
-  `benchmark.py` contra el pod para medir con los 2-4 núcleos del contenedor)_.
-- **Sobre la calidad**: con 65 ejemplos y 14 épocas el modelo memoriza su
-  dominio y generaliza poco. Es lo buscado aquí —demostrar que el ajuste
-  cambia el comportamiento— pero en un caso real haría falta bastante más
-  dato y una partición de validación.
+  media precisión. Cuesta el doble de RAM que `bfloat16`, pero es lo seguro en
+  un nodo `e2` sin soporte nativo de bf16.
+- **`--max_model_len=1024`**: la caché KV crece de forma lineal con el
+  contexto. En un modelo de 0,5B son unos 25 MB a 1024 tokens, de sobra para
+  las preguntas del dominio y con la reserva de memoria acotada.
+- **CPU 2–4 / RAM 4–6Gi**: los pesos en float32 ocupan 1,98 GB, pero el pod se
+  queda en 812 Mi de RSS porque el `safetensors` se mapea en memoria. El
+  límite de 6Gi da margen sin malgastar nodo, y el de 4 núcleos no estrangula:
+  en inferencia consume 1,5–1,7.
+- **Sondas**: descargar los pesos desde HF Hub tardó ~25 min por cortes del
+  CDN. El `startupProbe` se subió de 45 a 90 intentos × 20 s (de 15 a 30 min)
+  después de que dos reinicios prematuros mataran el contenedor.
+- **Latencia y tokens/s**: 10,4 tok/s de media, latencia media 3,17 s y máxima
+  3,70 s para respuestas de ~40 tokens (5 peticiones, `benchmark.py`). Sirve
+  para validar el despliegue, no para uso interactivo real; el cuello es el
+  ancho de banda de memoria, no los núcleos.
 
 ## 7. Troubleshooting
 

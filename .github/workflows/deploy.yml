@@ -53,8 +53,11 @@ jobs:
 
       - name: Esperar a que el modelo este listo
         run: |
+          # 35 min: por encima de los 30 del startupProbe. Descargar los pesos
+          # desde HF Hub tarda ~25 min por los cortes del CDN.
+          # Sin "|| true": si no llega a Ready, el despliegue es un fallo.
           kubectl -n "$NAMESPACE" wait --for=condition=Ready \
-            inferenceservice/"$ISVC" --timeout=20m || true
+            inferenceservice/"$ISVC" --timeout=35m
           kubectl -n "$NAMESPACE" get inferenceservice "$ISVC"
           kubectl -n "$NAMESPACE" get pods -l serving.kserve.io/inferenceservice="$ISVC"
 

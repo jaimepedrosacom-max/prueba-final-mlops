@@ -89,4 +89,6 @@ spec:
           port: 8080
         initialDelaySeconds: 60
         periodSeconds: 20
-        failureThreshold: 45          # hasta 15 minutos para arrancar
+        # 90 x 20 s = 30 min. Con 15 min el contenedor se moria dos veces antes
+        # de acabar de bajar los 1,98 GB de pesos desde HF Hub.
+        failureThreshold: 90
