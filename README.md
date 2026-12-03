@@ -20,7 +20,7 @@ y cambiamos el modelo base por el nuestro, adaptando el manifiesto a CPU.
 | Entrenamiento | 14 épocas, 112 pasos, lr 3e-4 con planificador coseno y 10% de warmup, batch 2 con acumulación 4 |
 | Precisión | float32 |
 | Hardware | CPU, sin GPU. 13 minutos |
-| Pérdida | 2,67 → 0,81 de media (0,007 en los últimos pasos) |
+| Pérdida | 3,55 en el primer tramo → 0,007 en el último; media del entrenamiento 0,81 |
 
 Se entrenó enmascarando el prompt, de forma que la pérdida solo cuenta sobre
 los tokens de la respuesta. Los adaptadores se fusionaron con el base
