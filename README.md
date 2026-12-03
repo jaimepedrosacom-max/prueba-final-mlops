@@ -102,16 +102,17 @@ modelo-ft   http://modelo-ft-kserve-test.example.com   True                    4
 
 ```
 $ kubectl -n kserve-test get pod
-NAME                                   READY   STATUS    RESTARTS      AGE
-modelo-ft-predictor-8558878b4f-t88zz   1/1     Running   2 (11m ago)   28m
+NAME                                   READY   STATUS    RESTARTS   AGE
+modelo-ft-predictor-6c48d757f5-x2twv   1/1     Running   0          75s
 
 $ kubectl -n kserve-test top pod
 NAME                                   CPU(cores)   MEMORY(bytes)
-modelo-ft-predictor-8558878b4f-t88zz   44m          812Mi
+modelo-ft-predictor-6c48d757f5-x2twv   5m           707Mi
 ```
 
-El despliegue lo hizo el workflow de GitHub Actions, que terminó en verde en
-5 min 17 s tras aplicar el manifiesto y esperar a `READY=True`.
+El despliegue lo hizo el workflow de GitHub Actions. El primer pod arrancó con
+2 reinicios porque el `startupProbe` lo mataba antes de acabar de descargar los
+pesos; tras subir la sonda a 30 minutos, este arrancó limpio y sin reinicios.
 
 ### El fine-tuning se nota
 
@@ -183,33 +184,30 @@ Medido con `kubectl top pod` muestreando cada 10 s mientras corría
 
 | | CPU | RAM |
 |---|---|---|
-| En reposo | 44 m (0,04 núcleos) | 812 Mi |
-| Durante la inferencia | 1520–1719 m (1,5–1,7 núcleos) | 815–816 Mi |
+| En reposo | 4–5 m (0,005 núcleos) | 691–707 Mi |
+| Durante la inferencia | 2881 m (2,9 núcleos) | 1200 Mi |
 
-La RAM apenas se mueve porque los pesos se mapean en memoria desde el
-`safetensors` y la caché KV de 1024 tokens ocupa unos 25 MB. Lo que se dispara
-es la CPU: la generación es cómputo puro.
+La CPU se multiplica por 600: la generación es cómputo puro y se come casi
+3 núcleos de los 4 del límite. La RAM sube poco, de 0,7 a 1,2 GB, porque los
+pesos se mapean en memoria desde el `safetensors` y la caché KV de 1024 tokens
+ocupa unos 25 MB.
 
 ## 6. Análisis técnico
 
 - **`--dtype=float32`**: en CPU `float16` revienta con `"addmm_impl_cpu_" not
-  implemented for 'Half'`, porque PyTorch no implementa esas operaciones en
-  media precisión. Cuesta el doble de RAM que `bfloat16`, pero es lo seguro en
-  un nodo `e2` sin soporte nativo de bf16.
-- **`--max_model_len=1024`**: la caché KV crece de forma lineal con el
-  contexto. En un modelo de 0,5B son unos 25 MB a 1024 tokens, de sobra para
-  las preguntas del dominio y con la reserva de memoria acotada.
+  implemented for 'Half'`. Cuesta el doble de RAM que `bfloat16`, pero es lo
+  seguro en un nodo `e2` sin soporte nativo de bf16.
+- **`--max_model_len=1024`**: la caché KV crece lineal con el contexto; en un
+  modelo de 0,5B son unos 25 MB, de sobra para las preguntas del dominio.
 - **CPU 2–4 / RAM 4–6Gi**: los pesos en float32 ocupan 1,98 GB, pero el pod se
-  queda en 812 Mi de RSS porque el `safetensors` se mapea en memoria. El
-  límite de 6Gi da margen sin malgastar nodo, y el de 4 núcleos no estrangula:
-  en inferencia consume 1,5–1,7.
-- **Sondas**: descargar los pesos desde HF Hub tardó ~25 min por cortes del
-  CDN. El `startupProbe` se subió de 45 a 90 intentos × 20 s (de 15 a 30 min)
-  después de que dos reinicios prematuros mataran el contenedor.
-- **Latencia y tokens/s**: 10,4 tok/s de media, latencia media 3,17 s y máxima
-  3,70 s para respuestas de ~40 tokens (5 peticiones, `benchmark.py`). Sirve
-  para validar el despliegue, no para uso interactivo real; el cuello es el
-  ancho de banda de memoria, no los núcleos.
+  queda en 707 Mi en reposo y 1,2 GB en carga porque el `safetensors` se mapea
+  en memoria; 6Gi dan margen sin malgastar nodo. Los 4 núcleos de límite sí se
+  aprovechan: en inferencia consume 2,9.
+- **Sondas**: el `startupProbe` pasó de 45 a 90 intentos × 20 s (15 → 30 min)
+  tras dos reinicios prematuros mientras descargaba los pesos de HF Hub.
+- **Latencia y tokens/s**: 10,7 tok/s, latencia media 3,75 s y máxima 4,45 s
+  para respuestas de ~40 tokens. Vale para validar el despliegue, no para uso
+  interactivo; el cuello es el ancho de banda de memoria, no los núcleos.
 
 ## 7. Troubleshooting
 
