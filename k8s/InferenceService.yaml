@@ -1,0 +1,92 @@
+# Despliegue del modelo fine-tuneado con el runtime huggingfaceserver de KServe,
+# en nodos CPU de GKE (sin GPU).
+#
+# Antes de aplicar hay que cambiar:
+#   --model_id  -> tu repositorio de Hugging Face
+#   --model_name -> el nombre con el que llamaras al modelo en la API
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: modelo-ft
+  namespace: kserve-test
+  annotations:
+    # RawDeployment: KServe crea Deployment y Service normales, sin Knative ni
+    # Istio. Menos piezas que instalar y que se rompan, y las sondas de este
+    # manifiesto se respetan tal cual. Si el cluster usa el modo Serverless,
+    # esta anotacion sigue siendo valida y manda sobre el modo por defecto.
+    serving.kserve.io/deploymentMode: RawDeployment
+    # Solo aplica si el cluster corre en modo Serverless: descargar los pesos
+    # y cargarlos en RAM tarda minutos y Knative aborta a los 10 por defecto.
+    serving.knative.dev/progress-deadline: "20m"
+spec:
+  predictor:
+    minReplicas: 1
+    maxReplicas: 1
+    # Margen para la primera peticion, que en CPU es la mas lenta.
+    timeout: 600
+    model:
+      modelFormat:
+        name: huggingface
+      args:
+        - --model_name=modelo-ft
+        - --model_id=jaimepedrosaa/qwen2.5-0.5b-mlops-ft
+        - --backend=huggingface
+        # float32: en CPU, float16 revienta con
+        # "addmm_impl_cpu_" not implemented for 'Half'
+        - --dtype=float32
+        # Limita la reserva de cache KV para no desbordar la RAM del nodo
+        - --max_model_len=1024
+        # Expone Swagger en /docs para probar desde el navegador
+        - --enable_docs_url=True
+      env:
+        # El contenedor corre como no-root: la cache tiene que ir a /tmp
+        - name: HF_HOME
+          value: /tmp/hf_cache
+        # Sin esto el pod muere con SIGSEGV (exit 139) al descargar los pesos:
+        # el cliente Xet de huggingface_hub casca en este runtime. Con la
+        # variable a 1 se baja por HTTP normal, algo mas lento pero estable.
+        - name: HF_HUB_DISABLE_XET
+          value: "1"
+        # El timeout de lectura por defecto de huggingface_hub son 10 s y la
+        # descarga de model.safetensors (~2 GB) los agota una y otra vez hasta
+        # abortar el arranque. Con 120 s aguanta los tramos lentos.
+        - name: HF_HUB_DOWNLOAD_TIMEOUT
+          value: "120"
+        - name: HF_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: hf-secret
+              key: hf_api_token
+              optional: false
+      # Dimensionado para Qwen2.5-0.5B en float32:
+      #   pesos      0,49 B x 4 bytes        ~= 2,0 GB
+      #   cache KV   24 capas x 1024 tokens  ~= 25 MB (despreciable)
+      #   runtime    torch + servidor        ~= 1,5-2 GB
+      # Con 4Gi garantizados y 6Gi de techo va holgado. Para un modelo de ~2B
+      # en float32 habria que subir a 12Gi / 16Gi como dice el enunciado.
+      resources:
+        requests:
+          cpu: "2"
+          memory: "4Gi"
+          ephemeral-storage: "5Gi"    # los pesos descargados ocupan ~1 GB
+        limits:
+          cpu: "4"
+          memory: "6Gi"
+          ephemeral-storage: "5Gi"
+      # Sondas: la carga del modelo puede pasar de 10 minutos en CPU.
+      # En RawDeployment se aplican tal cual; en Knative la readiness real la
+      # gestiona el queue-proxy.
+      readinessProbe:
+        httpGet:
+          path: /v1/models/modelo-ft
+          port: 8080
+        periodSeconds: 15
+        timeoutSeconds: 5
+        failureThreshold: 3
+      startupProbe:
+        httpGet:
+          path: /v1/models/modelo-ft
+          port: 8080
+        initialDelaySeconds: 60
+        periodSeconds: 20
+        failureThreshold: 45          # hasta 15 minutos para arrancar

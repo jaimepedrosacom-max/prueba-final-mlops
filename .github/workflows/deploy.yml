@@ -1,0 +1,66 @@
+name: Deploy to GKE
+
+# CI/CD del proyecto: cada push a main crea el namespace, el Secret con el
+# token de Hugging Face y aplica el InferenceService.
+# Tambien se puede lanzar a mano desde la pestana Actions.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'k8s/**'
+      - '.github/workflows/deploy.yml'
+  workflow_dispatch:
+
+env:
+  GKE_CLUSTER: ${{ secrets.GKE_CLUSTER }}
+  GKE_REGION: ${{ secrets.GKE_REGION }}
+  NAMESPACE: kserve-test
+  ISVC: modelo-ft
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Autenticarse en Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+        with:
+          install_components: gke-gcloud-auth-plugin
+
+      - name: Validar los manifiestos antes de desplegar
+        run: python3 scripts/verificar_manifiesto.py
+
+      - name: Desplegar en GKE
+        env:
+          CLOUDSDK_CONTAINER_USE_APPLICATION_DEFAULT_CREDENTIALS: true
+        run: |
+          gcloud container clusters get-credentials "$GKE_CLUSTER" --region "$GKE_REGION"
+
+          kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
+
+          # El token nunca se escribe en el repositorio: sale del secreto de Actions
+          kubectl -n "$NAMESPACE" create secret generic hf-secret \
+            --from-literal=hf_api_token="${{ secrets.HF_TOKEN }}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          kubectl apply -f k8s/InferenceService.yaml
+
+      - name: Esperar a que el modelo este listo
+        run: |
+          kubectl -n "$NAMESPACE" wait --for=condition=Ready \
+            inferenceservice/"$ISVC" --timeout=20m || true
+          kubectl -n "$NAMESPACE" get inferenceservice "$ISVC"
+          kubectl -n "$NAMESPACE" get pods -l serving.kserve.io/inferenceservice="$ISVC"
+
+      - name: Logs si algo ha fallado
+        if: failure()
+        run: |
+          kubectl -n "$NAMESPACE" describe inferenceservice "$ISVC" || true
+          kubectl -n "$NAMESPACE" logs -l serving.kserve.io/inferenceservice="$ISVC" \
+            -c kserve-container --tail=100 || true
