@@ -89,6 +89,10 @@ kubectl -n kserve-test port-forward svc/modelo-ft-predictor 8080:80
 python3 scripts/benchmark.py --n 5
 ```
 
+`./scripts/capturas_memoria.sh` encadena las tres pruebas que pide la entrega
+(evidencias de despliegue, inferencia y rendimiento) abriendo el port-forward
+solo y parando entre una y otra.
+
 ## 5. Evidencias de despliegue
 
 Recogidas con `./scripts/recoger_evidencias.sh` sobre el clúster `kserve-cpu`
